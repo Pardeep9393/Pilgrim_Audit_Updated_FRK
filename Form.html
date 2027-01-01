@@ -57,7 +57,7 @@
 
 <script>
 // ====== CONFIG: Apps Script Web App URL yahan paste karo ======
-const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbw8SMlvIFM1fdxbXIiwwklRuXKr3BnHcyJZ1BCtqSkguYWjJH3ZBTemUgkVPyvTGBXx/exec';   // naye Code.gs ka deployment URL
+const SCRIPT_URL = 'PASTE_NEW_WEB_APP_URL_HERE';   // naye Code.gs ka deployment URL
 // ===============================================================
 
 const KEY = 'auditBinState_frk2_v1';
@@ -92,7 +92,10 @@ function paintInv(){
   el.textContent = invMsg || (n ? `📚 Live Inventory: ${n} EAN` : '📚 Live Inventory: khali');
 }
 // ===== Scanner ki pending locations (closed hata kar) =====
-function pendingLocs(){ const cl = new Set((S.closed || []).map(up)); return (INV.locs || []).filter(l => !cl.has(up(l.s))); }
+// Location sort: A to Z, number chhote se bada (L2 pehle, L10 baad me). "_" aur "-" ek jaise.
+const locKey = s => up(s).replace(/[_\s]+/g, '-');
+const locSort = (a, b) => locKey(a.s).localeCompare(locKey(b.s), 'en', { numeric: true });
+function pendingLocs(){ const cl = new Set((S.closed || []).map(up)); return (INV.locs || []).filter(l => !cl.has(up(l.s))).sort(locSort); }
 function nextHtml(){
   const p = pendingLocs(); if (!p.length) return '';
   return `<div class="card" style="border-color:var(--ac);background:#eef4ff"><label>➡️ Next location (ab ye scan karni hai)</label>
