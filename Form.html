@@ -57,12 +57,13 @@
 
 <script>
 // ====== CONFIG: Apps Script Web App URL yahan paste karo ======
-const SCRIPT_URL = 'PASTE_NEW_WEB_APP_URL_HERE';   // naye Code.gs ka deployment URL
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbw8SMlvIFM1fdxbXIiwwklRuXKr3BnHcyJZ1BCtqSkguYWjJH3ZBTemUgkVPyvTGBXx/exec';   // naye Code.gs ka deployment URL
 // ===============================================================
 
 const KEY = 'auditBinState_frk2_v1';
 const INV_KEY = 'auditInv_frk2_v1';
-let S = load() || { auditor:'', stage:'login', shelf:'', items:[], binId:'', saved:null };
+let S = load() || { auditor:'', stage:'login', shelf:'', items:[], binId:'', saved:null, closed:[] };
+S.closed = S.closed || [];
 let busy = false, err = '', editLoc = false, invMsg = '';
 
 // ===== Live Inventory cache: { ts, n, map: { ean: [[shelf,batch,mfg,exp], ...] } } =====
@@ -71,22 +72,54 @@ async function refreshInv(){
   if (!SCRIPT_URL || SCRIPT_URL.indexOf('PASTE_') === 0) { invMsg = '⚠️ SCRIPT_URL set nahi hai'; paintInv(); return; }
   invMsg = '⏳ Live Inventory load ho rahi hai…'; paintInv();
   try {
-    const r = await fetch(SCRIPT_URL + '?action=inv');
+    const r = await fetch(SCRIPT_URL + '?action=inv&auditor=' + encodeURIComponent(S.auditor || ''));
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'inv failed');
-    INV = { ts: Date.now(), n: j.count, map: j.map };
+    INV = { ts: Date.now(), n: j.count, map: j.map, locs: j.locs || [], bmap: j.bmap || {}, bonly: j.bonly || {} };
     try { localStorage.setItem(INV_KEY, JSON.stringify(INV)); } catch(e) {}
     invMsg = j.warn ? '⚠️ ' + j.warn : '';
   } catch (ex) {
     invMsg = '⚠️ Inventory load nahi hui (' + ex.message + ') — purana cache/manual entry chalega';
   }
-  paintInv(); if (S.stage === 'bin' && !editLoc) render();
+  paintInv();
+  const act = document.activeElement;
+  const typing = act && /^(INPUT|SELECT|TEXTAREA)$/.test(act.tagName) && act.value;
+  if (!typing && !editLoc) render();
 }
 function paintInv(){
   const el = document.getElementById('invst'); if (!el) return;
   const n = INV.map ? Object.keys(INV.map).length : 0;
   el.textContent = invMsg || (n ? `📚 Live Inventory: ${n} EAN` : '📚 Live Inventory: khali');
 }
+// ===== Scanner ki pending locations (closed hata kar) =====
+function pendingLocs(){ const cl = new Set((S.closed || []).map(up)); return (INV.locs || []).filter(l => !cl.has(up(l.s))); }
+function nextHtml(){
+  const p = pendingLocs(); if (!p.length) return '';
+  return `<div class="card" style="border-color:var(--ac);background:#eef4ff"><label>➡️ Next location (ab ye scan karni hai)</label>
+    <div class="shelf"><b>${esc(p[0].s)}</b><button data-s="${esc(p[0].s)}" onclick="pickLoc(this.dataset.s)">▶ Start</button></div>
+    <div class="sum">Pending: ${p.length} location</div></div>`;
+}
+function pendHtml(){
+  if (!INV.locs) return '';
+  const p = pendingLocs();
+  return `<label style="margin-top:14px">Pending locations: ${p.length}</label>
+    <select id="pend" onchange="pickLoc(this.value)" style="width:100%;font-size:16px;padding:10px;border:2px solid var(--bd);border-radius:10px;background:#fff">
+      <option value="">${p.length ? '— pending location chuno —' : 'Koi pending location nahi 🎉'}</option>
+      ${p.map(l => `<option value="${esc(l.s)}">${esc(l.s)} (${l.n} EAN)</option>`).join('')}
+    </select>`;
+}
+function openLoc(v){
+  const shelf = String(v).trim().toUpperCase(); if (!shelf) return;
+  const p = pendingLocs().map(l => up(l.s));
+  if (p.length && !p.includes(shelf)) {
+    const wasClosed = (S.closed || []).map(up).includes(shelf);
+    if (!confirm(wasClosed ? 'Ye location aap close kar chuke ho. Phir bhi dobara start karein?' : 'Ye location aapki pending list me nahi hai. Phir bhi start karein?')) return;
+  }
+  S.shelf = shelf; S.stage = 'bin'; S.binId = uid(); S.items = []; err = ''; editLoc = false;
+  loadShelfItems(); persist(); render('ean');
+}
+function pickLoc(v){ if (v) openLoc(v); }
+
 const invFor = ean => (INV.map && INV.map[ean]) || [];
 const up = v => String(v || '').trim().toUpperCase();
 function uniqBatches(rows){ const seen = {}, out = []; rows.forEach(r => { const k = up(r[1]); if (k && !seen[k]) { seen[k] = 1; out.push(r); } }); return out; }
@@ -94,7 +127,13 @@ function poolFor(ean){ const all = invFor(ean), here = all.filter(r => r[0] === 
 function findRec(ean, batch){
   const b = up(batch); if (!b) return null;
   const { all, here } = poolFor(ean);
-  return here.find(r => up(r[1]) === b) || all.find(r => up(r[1]) === b) || null;
+  const r = here.find(x => up(x[1]) === b) || all.find(x => up(x[1]) === b);
+  if (r) return [r[0], r[1], r[2], r[3], 'own'];
+  const e = INV.bmap && INV.bmap[ean + '|' + b];                    // is EAN ka batch (doosri pending location)
+  if (e) return ['', batch, e[0], e[1], 'ean'];
+  const o = INV.bonly && INV.bonly[b];                              // sirf batch se (doosre EAN par mila)
+  if (o) return ['', batch, o[0], o[1], 'other', o[2]];
+  return null;
 }
 function fillFrom(it, rec){ it.batch = rec[1]; it.mfg = rec[2] || ''; it.exp = rec[3] || ''; it.expM = ''; it.auto = false; it.fromInv = true; }
 function applyInv(it){
@@ -168,8 +207,9 @@ function render(focusId){
   }
 
   if (S.stage === 'loc') {
-    a.innerHTML = e + `<div class="card"><label>Scan Location / Shelf</label>
+    a.innerHTML = e + nextHtml() + `<div class="card"><label>Scan Location / Shelf</label>
       <input id="loc" placeholder="Location barcode scan karo" autocomplete="off">
+      ${pendHtml()}
       <div class="row" style="margin-top:12px"><button class="sec" onclick="logout()">Logout</button></div></div>`;
     focus('loc'); return;
   }
@@ -179,7 +219,7 @@ function render(focusId){
       <h2 style="margin:8px 0">Bin Closed & Saved</h2>
       <div class="sum">${esc(S.saved.shelf)} — ${S.saved.count} EAN, ${S.saved.qty} units</div>
       ${S.saved.warn ? `<div class="msg er" style="margin-top:12px">${esc(S.saved.warn)}</div>` : ''}
-      <div style="margin-top:18px"><button onclick="startNew()" style="width:100%">➕ Start New Bin</button></div></div>`;
+      <div style="margin-top:18px"><button onclick="startNew()" style="width:100%">➕ Start New Bin</button></div></div>` + nextHtml();
     return;
   }
 
@@ -205,10 +245,11 @@ function render(focusId){
 
 function hintHtml(i, idx){
   const { all, here, pool } = poolFor(i.ean);
-  if (!all.length) return '<div class="hint warn">⚠️ Ye EAN Live Inventory me nahi mila — Batch, MFG, EXP khud bharo.</div>';
   const u = uniqBatches(pool), cur = up(i.batch), rec = findRec(i.ean, i.batch);
+  if (!all.length && !rec) return '<div class="hint warn">⚠️ Ye EAN aapki Live Inventory list me nahi hai — Batch likho (MFG/EXP batch se aa jayenge), nahi aaye to khud bharo.</div>';
   let msg;
-  if (cur && rec) msg = `<div class="hint ok">✅ Live Inventory ka batch${here.length ? ' (is shelf par)' : ' (is shelf par nahi tha)'} — MFG/EXP system se aaye, chaho to badal sakte ho.</div>`;
+  if (cur && rec && rec[4] === 'other') msg = `<div class="hint warn">⚠️ Ye batch doosre EAN (${esc(rec[5])}) par mila — MFG/EXP wahin se aaye, ek baar check kar lo.</div>`;
+  else if (cur && rec) msg = `<div class="hint ok">✅ Live Inventory ka batch${rec[4] === 'ean' ? ' (is EAN ki doosri location se)' : (here.length ? ' (is shelf par)' : ' (is shelf par nahi tha)')} — MFG/EXP system se aaye, chaho to badal sakte ho.</div>`;
   else if (cur) msg = '<div class="hint warn">✏️ Alag/naya batch — MFG aur EXP khud bharo.</div>';
   else msg = `<div class="hint warn">Inventory me ${u.length} batch hain — niche se chuno ya naya batch type karo.</div>`;
   const chips = u.length > 1 ? `<div class="chips">${u.map(r => `<button class="sec more" data-b="${esc(r[1])}" onclick="pickBatch(${idx},this.dataset.b)">${esc(r[1])} · MFG ${esc(r[2]||'-')} · EXP ${esc(r[3]||'-')}</button>`).join('')}</div>` : '';
@@ -242,7 +283,7 @@ document.addEventListener('keydown', ev => {
   if (ev.key !== 'Enter') return;
   const id = ev.target.id, v = ev.target.value.trim();
   if (id === 'nm') login();
-  else if (id === 'loc' && v) { S.shelf = v.toUpperCase(); S.stage = 'bin'; S.binId = uid(); S.items = []; err=''; loadShelfItems(); persist(); render('ean'); }
+  else if (id === 'loc' && v) openLoc(v);
   else if (id === 'locEdit' && v) saveLoc();
   else if (id === 'ean' && v) scanEan(v);
 });
@@ -259,9 +300,9 @@ function saveLoc(){
 function login(){
   const v = document.getElementById('nm').value.trim();
   if (!v) return;
-  S.auditor = v; S.stage = S.shelf ? 'bin' : 'loc'; persist(); render();
+  S.auditor = v; S.stage = S.shelf ? 'bin' : 'loc'; persist(); render(); refreshInv();
 }
-function logout(){ S = { auditor:'', stage:'login', shelf:'', items:[], binId:'', saved:null }; persist(); render(); }
+function logout(){ S = { auditor:'', stage:'login', shelf:'', items:[], binId:'', saved:null, closed:[] }; INV = {map:{}}; try{ localStorage.removeItem(INV_KEY); }catch(e){} persist(); render(); }
 
 function scanEan(code){
   err = '';
@@ -361,16 +402,18 @@ async function closeBin(){
     const j = await res.json();
     if (!j.ok) throw new Error(j.error || 'Save failed');
     S.saved = { shelf:S.shelf, count:send.length, qty, warn: j.v ? '' : '⚠️ Server par PURANA Code.gs deployed hai — Batch sheet me save NAHI hua. Naya Code.gs paste karke New deployment banao aur URL yahan update karo.' };
+    S.closed = (S.closed || []).concat(up(S.shelf));
     S.stage = 'done'; S.items = []; S.shelf = ''; S.binId = '';
   } catch (ex) {
     err = 'Save nahi hua (' + ex.message + '). Dobara Close Bin dabao — duplicate nahi banega.';
   }
   busy = false; persist(); render();
+  if (S.stage === 'done') refreshInv();                  // nayi assignment / latest pending list
 }
 
 if (S.stage === 'bin' && !S.shelf) S.stage = 'loc';
 render();
-refreshInv();
+if (S.auditor) refreshInv();
 </script>
 </body>
 </html>
