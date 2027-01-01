@@ -140,9 +140,9 @@ function findRec(ean, batch){
 }
 function fillFrom(it, rec){ it.batch = rec[1]; it.mfg = rec[2] || ''; it.exp = rec[3] || ''; it.expM = ''; it.auto = false; it.fromInv = true; }
 function applyInv(it){
-  const { all, pool } = poolFor(it.ean);
-  if (!all.length) return;
-  const u = uniqBatches(pool);
+  const { here } = poolFor(it.ean);
+  if (!here.length) return;                    // EAN is location par nahi => batch manual
+  const u = uniqBatches(here);
   if (u.length === 1) fillFrom(it, u[0]);      // ek hi batch => auto fill
 }
 function newItem(ean){ return { ean, batch:'', mrp:'', caseSize:'', box:'', loose:0, mfg:'', expM:'', exp:'', auto:false, fromInv:false, pre:false, seen:false, time:now() }; }
@@ -254,8 +254,9 @@ function hintHtml(i, idx){
   if (cur && rec && rec[4] === 'other') msg = `<div class="hint warn">⚠️ Ye batch doosre EAN (${esc(rec[5])}) par mila — MFG/EXP wahin se aaye, ek baar check kar lo.</div>`;
   else if (cur && rec) msg = `<div class="hint ok">✅ Live Inventory ka batch${rec[4] === 'ean' ? ' (is EAN ki doosri location se)' : (here.length ? ' (is shelf par)' : ' (is shelf par nahi tha)')} — MFG/EXP system se aaye, chaho to badal sakte ho.</div>`;
   else if (cur) msg = '<div class="hint warn">✏️ Alag/naya batch — MFG aur EXP khud bharo.</div>';
+  else if (!here.length) msg = '<div class="hint warn">⚠️ Ye EAN is location par system me nahi hai — Batch No manual likho.</div>';
   else msg = `<div class="hint warn">Inventory me ${u.length} batch hain — niche se chuno ya naya batch type karo.</div>`;
-  const chips = u.length > 1 ? `<div class="chips">${u.map(r => `<button class="sec more" data-b="${esc(r[1])}" onclick="pickBatch(${idx},this.dataset.b)">${esc(r[1])} · MFG ${esc(r[2]||'-')} · EXP ${esc(r[3]||'-')}</button>`).join('')}</div>` : '';
+  const chips = here.length && u.length > 1 ? `<div class="chips">${u.map(r => `<button class="sec more" data-b="${esc(r[1])}" onclick="pickBatch(${idx},this.dataset.b)">${esc(r[1])} · MFG ${esc(r[2]||'-')} · EXP ${esc(r[3]||'-')}</button>`).join('')}</div>` : '';
   return msg + chips;
 }
 
