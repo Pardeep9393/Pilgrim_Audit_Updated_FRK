@@ -57,7 +57,7 @@
 
 <script>
 // ====== CONFIG: Apps Script Web App URL yahan paste karo ======
-const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbw8SMlvIFM1fdxbXIiwwklRuXKr3BnHcyJZ1BCtqSkguYWjJH3ZBTemUgkVPyvTGBXx/exec';   // naye Code.gs ka deployment URL
+const SCRIPT_URL = 'PASTE_NEW_WEB_APP_URL_HERE';   // naye Code.gs ka deployment URL
 // ===============================================================
 
 const KEY = 'auditBinState_frk2_v1';
@@ -103,7 +103,26 @@ function applyInv(it){
   const u = uniqBatches(pool);
   if (u.length === 1) fillFrom(it, u[0]);      // ek hi batch => auto fill
 }
-function newItem(ean){ return { ean, batch:'', mrp:'', caseSize:'', box:'', loose:0, mfg:'', expM:'', exp:'', auto:false, fromInv:false, time:now() }; }
+function newItem(ean){ return { ean, batch:'', mrp:'', caseSize:'', box:'', loose:0, mfg:'', expM:'', exp:'', auto:false, fromInv:false, pre:false, seen:false, time:now() }; }
+
+// ===== Location scan par us shelf ke saare EAN (Live Inventory se) pehle se load =====
+const untouched = i => !n(i.loose) && !n(i.box) && !n(i.mrp) && !n(i.caseSize);
+function loadShelfItems(){
+  // pehle ke bina-chhue preloaded cards hatao (shelf badli ho sakti hai), baaki (user ne jo bhara) rakho
+  S.items = S.items.filter(i => !(i.pre && !i.seen && untouched(i)));
+  const have = {}; S.items.forEach(i => have[i.ean + '|' + up(i.batch)] = 1);
+  const add = [];
+  Object.keys(INV.map || {}).forEach(ean => {
+    const seenB = {};
+    INV.map[ean].forEach(r => {
+      if (r[0] !== S.shelf) return;
+      const k = ean + '|' + up(r[1]);
+      if (seenB[k] || have[k]) return; seenB[k] = 1;
+      const it = newItem(ean); fillFrom(it, r); it.pre = true; add.push(it);
+    });
+  });
+  S.items = S.items.concat(add);
+}
 
 function load(){ try{ return JSON.parse(localStorage.getItem(KEY)); }catch(e){ return null; } }
 function persist(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
@@ -173,7 +192,7 @@ function render(focusId){
          <div class="row" style="margin-top:8px"><button class="ok more" onclick="saveLoc()">Save</button><button class="sec more" onclick="cancelLoc()">Cancel</button></div>`
       : `<b>${esc(S.shelf)}</b> <button class="sec more" onclick="editLocation()" style="margin-left:6px">✏️ Edit</button>`
   }</div>
-    <div class="sum" style="text-align:right">${S.items.length} EAN<br>${qty} units</div></div></div>
+    <div class="sum" style="text-align:right">${S.items.filter(i=>i.seen).length}/${S.items.length} EAN scanned<br>${qty} units</div></div></div>
   <div class="card"><label>Scan EAN (13 digit)</label>
     <input id="ean" placeholder="EAN scan karo" autocomplete="off" inputmode="numeric">
     <div id="list">${S.items.map(itemHtml).join('')}</div></div>
@@ -198,7 +217,7 @@ function hintHtml(i, idx){
 
 function itemHtml(i, idx){
   return `<div class="item" id="it${idx}">
-    <div class="ean"><span>${esc(i.ean)}</span><button class="x" onclick="delItem(${idx})">✕</button></div>
+    <div class="ean"><span>${esc(i.ean)} <small style="font-weight:600;color:${i.seen?'var(--ok)':'var(--mu)'}">${i.seen?'✔ Scanned':'📋 System list'}</small></span><button class="x" onclick="delItem(${idx})">✕</button></div>
     <div class="fields" style="grid-template-columns:1fr">
       <div><label>Batch No * (compulsory)</label><input type="text" id="bt${idx}" autocomplete="off" placeholder="Batch number likho" value="${esc(i.batch||'')}" oninput="this.value=this.value.toUpperCase();upd(${idx},'batch',this.value)"></div>
     </div>
@@ -223,7 +242,7 @@ document.addEventListener('keydown', ev => {
   if (ev.key !== 'Enter') return;
   const id = ev.target.id, v = ev.target.value.trim();
   if (id === 'nm') login();
-  else if (id === 'loc' && v) { S.shelf = v.toUpperCase(); S.stage = 'bin'; S.binId = uid(); S.items = []; err=''; persist(); render('ean'); }
+  else if (id === 'loc' && v) { S.shelf = v.toUpperCase(); S.stage = 'bin'; S.binId = uid(); S.items = []; err=''; loadShelfItems(); persist(); render('ean'); }
   else if (id === 'locEdit' && v) saveLoc();
   else if (id === 'ean' && v) scanEan(v);
 });
@@ -234,7 +253,7 @@ function saveLoc(){
   const el = document.getElementById('locEdit');
   const v = el ? el.value.trim() : '';
   if (!v) { err = 'Location khali nahi ho sakti.'; editLoc = true; return render('locEdit'); }
-  S.shelf = v.toUpperCase(); editLoc = false; err = ''; persist(); render();
+  S.shelf = v.toUpperCase(); editLoc = false; err = ''; loadShelfItems(); persist(); render();
 }
 
 function login(){
@@ -256,6 +275,7 @@ function scanEan(code){
   let it;
   if (idx0 > -1) it = S.items.splice(idx0, 1)[0];
   else { it = newItem(code); applyInv(it); }
+  it.seen = true;
   S.items.unshift(it);
   persist(); render('ean');
   const el = document.getElementById('it0');
@@ -264,7 +284,7 @@ function scanEan(code){
 
 function addBatch(idx){
   const src = S.items[idx]; if (!src) return;
-  const it = newItem(src.ean);
+  const it = newItem(src.ean); it.seen = true;
   it.mrp = src.mrp; it.caseSize = src.caseSize;          // same EAN: MRP/Case Size copy
   S.items.unshift(it); persist(); render('bt0');
 }
@@ -312,8 +332,10 @@ function startNew(confirmNeeded){
 async function closeBin(){
   if (busy) return;
   err = '';
-  if (!S.items.length) { err = 'Koi EAN scan nahi hua.'; return render(); }
-  for (const i of S.items) {
+  const send = S.items.filter(i => !(i.pre && !i.seen && untouched(i)));   // system list ke wo EAN jo scan/count nahi hue
+  const skipped = S.items.length - send.length;
+  if (!send.length) { err = 'Koi EAN scan nahi hua.'; return render(); }
+  for (const i of send) {
     if (!String(i.batch || '').trim()) { err = `EAN ${i.ean}: Batch No bharna compulsory hai.`; return render(); }
     if (n(i.mrp) <= 0) { err = `EAN ${i.ean}: MRP bharo.`; return render(); }
     if (n(i.box) > 0 && n(i.caseSize) <= 0) { err = `EAN ${i.ean}: Box count hai to Case Size bharo.`; return render(); }
@@ -322,23 +344,23 @@ async function closeBin(){
     if (total(i) <= 0) { err = `EAN ${i.ean}: Qty 0 hai — hatao ya qty bharo.`; return render(); }
   }
   const seen = new Set();
-  for (const i of S.items) {
+  for (const i of send) {
     const k = i.ean + '|' + String(i.batch).trim().toUpperCase();
     if (seen.has(k)) { err = `EAN ${i.ean} + Batch ${i.batch}: duplicate line hai — ek hi rakho.`; return render(); }
     seen.add(k);
   }
-  const qty = S.items.reduce((s,i)=>s+total(i),0);
-  if (!confirm(`Bin ${S.shelf} close karein?\n${S.items.length} EAN, ${qty} units`)) return;
+  const qty = send.reduce((s,i)=>s+total(i),0);
+  if (!confirm(`Bin ${S.shelf} close karein?\n${send.length} EAN, ${qty} units` + (skipped ? `\n(${skipped} system-list EAN scan nahi hue — save nahi honge)` : ''))) return;
   busy = true; render();
   try {
     const res = await fetch(SCRIPT_URL, {
       method:'POST',
       headers:{'Content-Type':'text/plain;charset=utf-8'},   // no CORS preflight
-      body: JSON.stringify({ action:'saveBin', binId:S.binId, auditor:S.auditor, shelf:S.shelf, items:S.items })
+      body: JSON.stringify({ action:'saveBin', binId:S.binId, auditor:S.auditor, shelf:S.shelf, items:send })
     });
     const j = await res.json();
     if (!j.ok) throw new Error(j.error || 'Save failed');
-    S.saved = { shelf:S.shelf, count:S.items.length, qty, warn: j.v ? '' : '⚠️ Server par PURANA Code.gs deployed hai — Batch sheet me save NAHI hua. Naya Code.gs paste karke New deployment banao aur URL yahan update karo.' };
+    S.saved = { shelf:S.shelf, count:send.length, qty, warn: j.v ? '' : '⚠️ Server par PURANA Code.gs deployed hai — Batch sheet me save NAHI hua. Naya Code.gs paste karke New deployment banao aur URL yahan update karo.' };
     S.stage = 'done'; S.items = []; S.shelf = ''; S.binId = '';
   } catch (ex) {
     err = 'Save nahi hua (' + ex.message + '). Dobara Close Bin dabao — duplicate nahi banega.';
